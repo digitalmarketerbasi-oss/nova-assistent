@@ -1,0 +1,21 @@
+name: Make Signing Key
+on:
+  workflow_dispatch:
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate key
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Print Base64
+        run: |
+          keytool -genkey -v -keystore debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          base64 -w 0 debug.keystore > key_base64.txt
+      - name: Upload key file
+        uses: actions/upload-artifact@v4
+        with:
+          name: KEYSTORE_BASE64
+          path: key_base64.txt

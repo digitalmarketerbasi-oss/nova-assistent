@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
@@ -87,11 +88,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.personal.assistant.update.AppUpdater
 import com.personal.assistant.voice.CommandEngine
+import com.personal.assistant.voice.OnlineBrain
 import com.personal.assistant.voice.SpeakerVerifier
 import com.personal.assistant.voice.VoiceAssistantService
 import com.personal.assistant.voice.VoiceProfile
@@ -164,10 +167,7 @@ fun NovaApp() {
     Scaffold(
         containerColor = ObsidianBg,
         bottomBar = {
-            NavigationBar(
-                containerColor = Color(0xFF0A0E1C),
-                tonalElevation = 0.dp
-            ) {
+            NavigationBar(containerColor = Color(0xFF0A0E1C), tonalElevation = 0.dp) {
                 val navColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = Color.White,
                     selectedTextColor = NovaCyan,
@@ -211,6 +211,7 @@ fun NovaApp() {
         ) {
             when (selectedTab) {
                 0 -> AssistantTab(
+                    repo = repo,
                     onRequestPermissions = { permLauncher.launch(permissions) },
                     commandEngine = commandEngine,
                     onSpeak = { text ->
@@ -242,21 +243,34 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     }
 }
 
+private fun isDeviceAction(text: String): Boolean {
+    val t = text.lowercase(Locale.getDefault())
+    val keywords = listOf(
+        "time", "samayam", "date", "thiyathi", "battery", "charge",
+        "torch", "flashlight", "flash", "camera", "photo", "selfie",
+        "youtube", "whatsapp", "instagram", "maps", "map",
+        "wifi", "wi-fi", "bluetooth", "settings", "alarm", "timer"
+    )
+    return keywords.any { t.contains(it) }
+}
+
 @Composable
 fun AssistantTab(
+    repo: VoiceRepository,
     onRequestPermissions: () -> Unit,
     commandEngine: CommandEngine,
     onSpeak: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val serviceRunning by VoiceAssistantService.isRunningFlow.collectAsState()
     val liveStatus by VoiceAssistantService.statusFlow.collectAsState()
     var inputText by remember { mutableStateOf("") }
-    var isAgentSpeaking by remember { mutableStateOf(false) }
+    var isThinking by remember { mutableStateOf(false) }
 
     val messages = remember {
         mutableStateListOf(
-            ChatMessage(false, "Hey! Njan Nova aanu. Orb-il tap cheythu samsarikkoo — njan thirichu reply parayam.")
+            ChatMessage(false, "Hey Bassi! Njan Nova aanu. Orb-il tap cheythu samsarikkoo — offline & online randilum reply tharam.")
         )
     }
 
@@ -264,12 +278,37 @@ fun AssistantTab(
         val clean = query.trim()
         if (clean.isEmpty()) return
         messages.add(ChatMessage(true, clean))
-        val reply = commandEngine.execute(clean, "Owner")
-        messages.add(ChatMessage(false, reply))
-        VoiceAssistantService.lastTranscript = clean
-        VoiceAssistantService.lastStatus = reply
-        isAgentSpeaking = true
-        onSpeak(reply)
+
+        if (isDeviceAction(clean)) {
+            val reply = commandEngine.execute(clean, "Bassi")
+            messages.add(ChatMessage(false, reply))
+            VoiceAssistantService.lastTranscript = clean
+            VoiceAssistantService.lastStatus = reply
+            onSpeak(reply)
+            return
+        }
+
+        // Hybrid Mode: Try Online Gemini AI first when key is saved, fallback to offline
+        val apiKey = repo.geminiApiKey
+        if (apiKey.isNotBlank()) {
+            isThinking = true
+            VoiceAssistantService.lastStatus = "Thinking (Online AI)..."
+            scope.launch {
+                val aiReply = OnlineBrain.askGemini(clean, apiKey)
+                val finalReply = aiReply ?: commandEngine.execute(clean, "Bassi")
+                isThinking = false
+                messages.add(ChatMessage(false, finalReply))
+                VoiceAssistantService.lastTranscript = clean
+                VoiceAssistantService.lastStatus = if (aiReply != null) "Online AI replied" else "Offline reply"
+                onSpeak(finalReply)
+            }
+        } else {
+            val reply = commandEngine.execute(clean, "Bassi")
+            messages.add(ChatMessage(false, reply))
+            VoiceAssistantService.lastTranscript = clean
+            VoiceAssistantService.lastStatus = reply
+            onSpeak(reply)
+        }
     }
 
     val voicePromptLauncher = rememberLauncherForActivityResult(
@@ -309,7 +348,7 @@ fun AssistantTab(
         initialValue = 0.92f,
         targetValue = 1.12f,
         animationSpec = infiniteRepeatable(
-            animation = tween(if (isAgentSpeaking || serviceRunning) 900 else 1800, easing = FastOutSlowInEasing),
+            animation = tween(if (isThinking || serviceRunning) 900 else 1800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
@@ -321,7 +360,6 @@ fun AssistantTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -329,7 +367,11 @@ fun AssistantTab(
         ) {
             Column {
                 Text("NOVA", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
-                Text("Personal AI Voice Agent", color = MutedText, fontSize = 12.sp)
+                Text(
+                    if (repo.geminiApiKey.isNotBlank()) "Hybrid AI (Online + Offline)" else "Offline Voice Agent",
+                    color = MutedText,
+                    fontSize = 12.sp
+                )
             }
             Surface(
                 shape = RoundedCornerShape(50),
@@ -361,16 +403,15 @@ fun AssistantTab(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Animated Breathing Siri-style Orb
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(150.dp)
+                .size(148.dp)
                 .clickable { launchVoice() }
         ) {
             Box(
                 modifier = Modifier
-                    .size(144.dp)
+                    .size(142.dp)
                     .scale(pulse)
                     .background(
                         Brush.radialGradient(
@@ -386,35 +427,20 @@ fun AssistantTab(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(92.dp)
+                    .size(90.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(listOf(NovaCyan, NovaViolet, NovaPink))
-                    )
+                    .background(Brush.linearGradient(listOf(NovaCyan, NovaViolet, NovaPink)))
                     .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
             ) {
-                Icon(
-                    Icons.Default.Mic,
-                    contentDescription = "Tap to Speak",
-                    tint = Color.White,
-                    modifier = Modifier.size(38.dp)
-                )
+                Icon(Icons.Default.Mic, contentDescription = "Tap to Speak", tint = Color.White, modifier = Modifier.size(38.dp))
             }
         }
-        Text(
-            text = liveStatus,
-            color = NovaCyan,
-            fontSize = 12.sp,
-            maxLines = 1
-        )
+        Text(text = liveStatus, color = NovaCyan, fontSize = 12.sp, maxLines = 1)
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Quick Action Pills
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf("Sugamano", "Battery", "Time", "Torch On", "Open YouTube", "Joke").forEach { chip ->
@@ -424,23 +450,15 @@ fun AssistantTab(
                     border = BorderStroke(1.dp, GlassBorder),
                     modifier = Modifier.clickable { sendToAgent(chip) }
                 ) {
-                    Text(
-                        text = chip,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
+                    Text(chip, color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Two-way Conversation Feed
         LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(messages) { msg ->
@@ -450,8 +468,7 @@ fun AssistantTab(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
+                            topStart = 18.dp, topEnd = 18.dp,
                             bottomStart = if (msg.fromUser) 18.dp else 4.dp,
                             bottomEnd = if (msg.fromUser) 4.dp else 18.dp
                         ),
@@ -459,12 +476,7 @@ fun AssistantTab(
                         border = BorderStroke(1.dp, if (msg.fromUser) NovaViolet else GlassBorder),
                         modifier = Modifier.widthIn(max = 280.dp)
                     ) {
-                        Text(
-                            text = msg.text,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        )
+                        Text(msg.text, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                     }
                 }
             }
@@ -472,11 +484,7 @@ fun AssistantTab(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Type or Talk Input Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
@@ -539,7 +547,7 @@ fun VoicesTab(
             OutlinedTextField(
                 value = newName,
                 onValueChange = { newName = it },
-                label = { Text("Voice Name (e.g., Owner, Amma)") },
+                label = { Text("Voice Name (e.g., Bassi, Amma)") },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -621,10 +629,14 @@ fun SettingsTab(repo: VoiceRepository) {
     var threshold by remember { mutableFloatStateOf(repo.threshold) }
     var autoStart by remember { mutableStateOf(repo.autoStartOnBoot) }
     var updateUrl by remember { mutableStateOf(repo.updateUrl) }
+    var geminiKey by remember { mutableStateOf(repo.geminiApiKey) }
     var updateMessage by remember { mutableStateOf("") }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -636,7 +648,7 @@ fun SettingsTab(repo: VoiceRepository) {
                     wakeWord = it
                     repo.wakeWord = it
                 },
-                label = { Text("Wake Word") },
+                label = { Text("Wake Word (default: hey bassi)") },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(12.dp))
@@ -675,7 +687,25 @@ fun SettingsTab(repo: VoiceRepository) {
         }
 
         GlassCard {
-            Text("Auto-Updates (GitHub Releases JSON)", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("Online AI (Optional Gemini Key)", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("Net ON aayal Gemini reply tharum; net OFF aayal offline mode auto-fallback.", color = MutedText, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = geminiKey,
+                onValueChange = {
+                    geminiKey = it
+                    repo.geminiApiKey = it
+                },
+                label = { Text("Gemini API Key") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        GlassCard {
+            Text("Auto-Updates (One-Tap)", color = Color.White, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = updateUrl,

@@ -16,77 +16,88 @@ class CommandEngine(private val context: Context) {
 
     fun execute(rawText: String, speakerName: String?): String {
         val text = rawText.lowercase(Locale.getDefault()).trim()
-        val greetPrefix = if (!speakerName.isNullOrBlank()) "$speakerName, " else ""
+        val name = if (!speakerName.isNullOrBlank()) speakerName else "boss"
 
         return when {
+            // Device Actions
             text.contains("time") || text.contains("samayam") -> {
                 val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-                "${greetPrefix}ippol samayam $now aanu."
+                "Ippol samayam $now aanu, $name."
             }
-
-            text.contains("date") || text.contains("thiyathi") -> {
+            text.contains("date") || text.contains("thiyathi") || text.contains("day") -> {
                 val today = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.getDefault()).format(Date())
-                "${greetPrefix}innu $today aanu."
+                "Innu $today aanu."
             }
-
-            text.contains("battery") -> {
+            text.contains("battery") || text.contains("charge") -> {
                 val pct = getBatteryLevel()
-                "${greetPrefix}phone battery $pct percent aanu."
+                val note = if (pct < 25) " Charge kuravaanu, charger kuthikko." else " Nalla charge und."
+                "Ningalude phone battery $pct percent aanu.$note"
             }
-
             text.contains("torch on") || text.contains("flashlight on") || text.contains("flash on") -> {
                 setTorch(true)
                 "Torch on aakki."
             }
-
             text.contains("torch off") || text.contains("flashlight off") || text.contains("flash off") -> {
                 setTorch(false)
                 "Torch off aakki."
             }
-
-            text.contains("camera") -> {
+            text.contains("camera") || text.contains("photo") || text.contains("selfie") -> {
                 launchIntent(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
                 "Camera open cheyyunnu."
             }
-
-            text.contains("youtube") -> {
-                openApp("com.google.android.youtube", "YouTube")
-            }
-
-            text.contains("whatsapp") -> {
-                openApp("com.whatsapp", "WhatsApp")
-            }
-
-            text.contains("settings") -> {
-                launchIntent(Intent(Settings.ACTION_SETTINGS))
-                "Settings open cheyyunnu."
-            }
-
+            text.contains("youtube") -> openApp("com.google.android.youtube", "YouTube")
+            text.contains("whatsapp") -> openApp("com.whatsapp", "WhatsApp")
+            text.contains("instagram") -> openApp("com.instagram.android", "Instagram")
+            text.contains("maps") || text.contains("map") -> openApp("com.google.android.apps.maps", "Google Maps")
             text.contains("wifi") || text.contains("wi-fi") -> {
                 launchIntent(Intent(Settings.ACTION_WIFI_SETTINGS))
                 "Wi-Fi settings open cheyyunnu."
             }
-
-            text.contains("alarm") -> {
-                val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-                }
-                launchIntent(intent)
-                "Alarm open cheyyunnu."
+            text.contains("bluetooth") -> {
+                launchIntent(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                "Bluetooth settings open cheyyunnu."
             }
-
+            text.contains("settings") -> {
+                launchIntent(Intent(Settings.ACTION_SETTINGS))
+                "Settings open cheyyunnu."
+            }
+            text.contains("alarm") -> {
+                launchIntent(Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                })
+                "Alarm set cheyyan open aakki."
+            }
             text.contains("timer") -> {
-                val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                launchIntent(Intent(AlarmClock.ACTION_SET_TIMER).apply {
                     putExtra(AlarmClock.EXTRA_LENGTH, 60)
                     putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-                }
-                launchIntent(intent)
-                "Timer set cheyyan open aakki."
+                })
+                "Timer open aakki, ethra neram venamenkil set cheyyoo."
             }
 
-            else -> {
-                "${greetPrefix}ningal paranjathu: $rawText"
-            }
+            // Conversational Voice Agent Replies
+            text.contains("hello") || text.contains("hi") || text.contains("hey") || text.contains("namaskaram") ->
+                "Hey $name! Njan ivide und, enthaanu sahayam vendath?"
+            text.contains("sugamano") || text.contains("how are you") || text.contains("vishesham") ->
+                "Enikku super aanu $name! Ningalude phone ellam smooth aayi pokunnund. Ningalkku engane und?"
+            text.contains("good morning") || text.contains("suprabhatham") ->
+                "Good morning $name! Innathe divasam kidilam aakatte."
+            text.contains("good night") || text.contains("shubarathri") ->
+                "Good night $name! Nannayi urangikko, naale kaanam."
+            text.contains("who are you") || text.contains("your name") || text.contains("nee aara") ->
+                "Njan Nova aanu — ningalude personal offline voice assistant."
+            text.contains("help") || text.contains("what can you do") || text.contains("enthokke") ->
+                "Enikku YouTube, WhatsApp, Instagram, Camera open cheyyanum, torch on-off aakkanum, battery, time, date parayanum, pinne ningalodu thirichu samsarikkanum kazhiyum."
+            text.contains("joke") || text.contains("thamasha") ->
+                "Oru phone charger mattoru charger-nodu chodichu: ninakku power illathappol entha cheyyuka? Mattethu paranju: njan chill aayi plug-in cheyyum!"
+            text.contains("thank") || text.contains("thanks") || text.contains("nanni") ->
+                "You're always welcome $name! Eppo venamenkilum vilicholu."
+            text.contains("sad") || text.contains("bored") || text.contains("stress") ->
+                "Tension adikanda $name, kurachu vellam kudichu deep breath edukku. Oru music kekkano, allengil YouTube open cheyyano?"
+            text.contains("bye") || text.contains("see you") ->
+                "Okay $name, pinne kaanam! Stay awesome."
+            else ->
+                "Ningal paranjathu '$rawText' ennalle? Athu oru phone task aayitt enikku manasilayilla — 'open youtube', 'torch on', 'battery', allengil 'joke' ennu try cheythu nokkoo."
         }
     }
 

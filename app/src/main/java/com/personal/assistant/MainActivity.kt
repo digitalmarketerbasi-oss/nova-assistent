@@ -276,15 +276,12 @@ fun AssistantTab(
 
     fun sendToAgent(query: String) {
         val clean = query.trim()
-        if (clean.isEmpty()) return
-        messages.add(ChatMessage(true, clean))
-
-        if (isDeviceAction(clean)) {
-            val reply = commandEngine.execute(clean, "Bassi")
-            messages.add(ChatMessage(false, reply))
+      val deviceReply = commandEngine.executeDeviceAction(clean, "ബാസി")
+        if (deviceReply != null) {
+            messages.add(ChatMessage(false, deviceReply))
             VoiceAssistantService.lastTranscript = clean
-            VoiceAssistantService.lastStatus = reply
-            onSpeak(reply)
+            VoiceAssistantService.lastStatus = deviceReply
+            onSpeak(deviceReply)
             return
         }
 
@@ -333,7 +330,8 @@ fun AssistantTab(
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+          putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ml-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ml-IN")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Nova...")
         }
         try {

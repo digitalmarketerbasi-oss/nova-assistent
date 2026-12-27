@@ -20,6 +20,9 @@ class VoiceRepository(context: Context) {
         private const val KEY_WAKE_WORD = "wake_word"
         private const val KEY_UPDATE_URL = "update_json_url"
         private const val KEY_AUTO_START = "auto_start_boot"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        const val DEFAULT_UPDATE_URL =
+            "https://raw.githubusercontent.com/digitalmarketerbasi-oss/nova-assistent/main/update.json"
     }
 
     fun getProfiles(): List<VoiceProfile> {
@@ -78,14 +81,19 @@ class VoiceRepository(context: Context) {
         set(value) = prefs.edit().putFloat(KEY_THRESHOLD, value.coerceIn(0.45f, 0.95f)).apply()
 
     var wakeWord: String
-        get() = prefs.getString(KEY_WAKE_WORD, "hey nova") ?: "hey nova"
+        get() = prefs.getString(KEY_WAKE_WORD, "hey bassi") ?: "hey bassi"
         set(value) = prefs.edit().putString(KEY_WAKE_WORD, value.trim().lowercase()).apply()
 
     var updateUrl: String
-        get() = prefs.getString(KEY_UPDATE_URL, "") ?: ""
+        get() = prefs.getString(KEY_UPDATE_URL, DEFAULT_UPDATE_URL)
+            ?.ifBlank { DEFAULT_UPDATE_URL } ?: DEFAULT_UPDATE_URL
         set(value) = prefs.edit().putString(KEY_UPDATE_URL, value.trim()).apply()
 
     var autoStartOnBoot: Boolean
         get() = prefs.getBoolean(KEY_AUTO_START, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_START, value).apply()
+
+    var geminiApiKey: String
+        get() = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
 }

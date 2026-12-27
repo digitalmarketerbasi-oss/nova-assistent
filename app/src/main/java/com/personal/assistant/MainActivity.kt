@@ -143,7 +143,7 @@ fun NovaApp() {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                engine?.language = Locale("en", "IN")
+                engine?.language = Locale("ml", "IN")
                 engine?.setSpeechRate(1.0f)
             }
         }

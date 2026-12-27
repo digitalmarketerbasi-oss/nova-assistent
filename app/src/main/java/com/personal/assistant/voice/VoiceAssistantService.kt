@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -17,40 +19,45 @@ import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
 import com.personal.assistant.LockscreenActivity
 import com.personal.assistant.MainActivity
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 
 class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var repository: VoiceRepository
-    private lateinit var verifier: SpeakerVerifier
     private lateinit var commandEngine: CommandEngine
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var isListeningLoopActive = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var isListening = false
 
     companion object {
         const val CHANNEL_ID = "nova_assistant_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.personal.assistant.START"
         const val ACTION_STOP = "com.personal.assistant.STOP"
-        const val ACTION_TRIGGER_ONCE = "com.personal.assistant.TRIGGER_ONCE"
-        @Volatile var isRunning: Boolean = false
-        @Volatile var lastStatus: String = "Stopped"
-        @Volatile var lastTranscript: String = ""
+
+        val isRunningFlow = MutableStateFlow(false)
+        val statusFlow = MutableStateFlow("Tap the orb to talk")
+        val transcriptFlow = MutableStateFlow("")
+
+        var isRunning: Boolean
+            get() = isRunningFlow.value
+            set(value) { isRunningFlow.value = value }
+
+        var lastStatus: String
+            get() = statusFlow.value
+            set(value) { statusFlow.value = value }
+
+        var lastTranscript: String
+            get() = transcriptFlow.value
+            set(value) { transcriptFlow.value = value }
     }
 
     override fun onCreate() {
         super.onCreate()
         repository = VoiceRepository(this)
-        verifier = SpeakerVerifier(repository)
         commandEngine = CommandEngine(this)
         tts = TextToSpeech(this, this)
         createNotificationChannel()
@@ -58,110 +65,87 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_TRIGGER_ONCE -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Listening for command..."))
-                isRunning = true
-                verifyAndListenCommand()
-            }
-            else -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Offline voice guard active"))
-                isRunning = true
-                lastStatus = "Listening in background"
-                if (!isListeningLoopActive) {
-                    isListeningLoopActive = true
-                    startWakeWordLoop()
-                }
-            }
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
         }
+        startForeground(NOTIFICATION_ID, buildNotification("Listening for '${repository.wakeWord}'"))
+        isRunning = true
+        lastStatus = "Background listening ('${repository.wakeWord}')"
+        scheduleListen(300L)
         return START_STICKY
     }
 
-    private fun startWakeWordLoop() {
-        serviceScope.launch {
-            while (isListeningLoopActive && isRunning) {
-                startOfflineSpeechRecognition()
-                delay(4500L)
-            }
-        }
+    private fun scheduleListen(delayMs: Long) {
+        mainHandler.removeCallbacksAndMessages(null)
+        mainHandler.postDelayed({
+            if (isRunning && !isListening) startSpeechSession()
+        }, delayMs)
     }
 
-    private fun startOfflineSpeechRecognition() {
+    private fun startSpeechSession() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            lastStatus = "SpeechRecognizer unavailable on device"
+            lastStatus = "Speech recognition unavailable"
             return
         }
         try {
+            isListening = true
             speechRecognizer?.destroy()
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        lastStatus = "Listening for '${repository.wakeWord}'..."
+                    }
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
-                    override fun onError(error: Int) {}
                     override fun onPartialResults(partialResults: Bundle?) {}
                     override fun onEvent(eventType: Int, params: Bundle?) {}
 
+                    override fun onError(error: Int) {
+                        isListening = false
+                        val retryMs = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 900L
+                        scheduleListen(retryMs)
+                    }
+
                     override fun onResults(results: Bundle?) {
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val heard = matches?.firstOrNull()?.trim() ?: return
-                        lastTranscript = heard
-                        val wake = repository.wakeWord
-                        if (heard.lowercase(Locale.getDefault()).contains(wake)) {
-                            val cleanCmd = heard.lowercase(Locale.getDefault())
-                                .substringAfter(wake)
-                                .trim()
-                            verifyAndExecute(cleanCmd.ifEmpty { null })
+                        isListening = false
+                        val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (heard.isNotEmpty()) {
+                            lastTranscript = heard
+                            val lower = heard.lowercase(Locale.getDefault())
+                            val wake = repository.wakeWord
+                            if (lower.contains(wake)) {
+                                val cmd = lower.substringAfter(wake).trim()
+                                val reply = if (cmd.isNotEmpty()) {
+                                    commandEngine.execute(cmd, "Owner")
+                                } else {
+                                    "Yes, I am listening! Enthenkilum parayu."
+                                }
+                                lastStatus = reply
+                                speak(reply)
+                                showLockscreenOverlay(reply)
+                            } else {
+                                lastStatus = "Heard: $heard"
+                            }
                         }
+                        scheduleListen(500L)
                     }
                 })
             }
-
             val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             }
             speechRecognizer?.startListening(recIntent)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun verifyAndListenCommand() {
-        verifyAndExecute(null)
-    }
-
-    private fun verifyAndExecute(commandAfterWake: String?) {
-        serviceScope.launch {
-            val hasProfiles = repository.getProfiles().isNotEmpty()
-            var speakerName: String? = null
-            if (hasProfiles) {
-                lastStatus = "Verifying voiceprint..."
-                val sample = verifier.recordSample(durationMs = 1800L)
-                val match = verifier.identifySpeaker(sample)
-                if (match.profile == null) {
-                    lastStatus = "Rejected unknown voice (${(match.score * 100).toInt()}%)"
-                    return@launch
-                }
-                speakerName = match.profile.name
-                lastStatus = "Verified: $speakerName (${(match.score * 100).toInt()}%)"
-            }
-
-            showLockscreenOverlay(commandAfterWake ?: "Listening...")
-            if (!commandAfterWake.isNullOrBlank()) {
-                val reply = commandEngine.execute(commandAfterWake, speakerName)
-                lastStatus = reply
-                speak(reply)
-            } else {
-                speak("Enthenkilum parayu")
-            }
+        } catch (e: Exception) {
+            isListening = false
+            lastStatus = "Mic error: ${e.message}"
+            scheduleListen(2000L)
         }
     }
 
@@ -177,7 +161,7 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova_reply")
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova_bg_reply")
     }
 
     private fun acquireWakeLock() {
@@ -191,11 +175,10 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Nova Offline Voice Assistant",
+                "Nova Voice Assistant",
                 NotificationManager.IMPORTANCE_LOW
             )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
@@ -217,18 +200,18 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.getDefault()
+            tts?.language = Locale("en", "IN")
         }
     }
 
     override fun onDestroy() {
         isRunning = false
-        isListeningLoopActive = false
+        isListening = false
         lastStatus = "Stopped"
+        mainHandler.removeCallbacksAndMessages(null)
         speechRecognizer?.destroy()
         tts?.shutdown()
         wakeLock?.let { if (it.isHeld) it.release() }
-        serviceScope.cancel()
         super.onDestroy()
     }
 

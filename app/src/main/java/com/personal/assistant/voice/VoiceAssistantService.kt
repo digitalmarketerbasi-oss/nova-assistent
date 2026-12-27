@@ -238,7 +238,7 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("en", "IN")
+            tts?.language = Locale("ml", "IN")
         }
     }
 

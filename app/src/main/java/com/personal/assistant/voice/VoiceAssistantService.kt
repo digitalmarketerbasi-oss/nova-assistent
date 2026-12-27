@@ -1,257 +1,134 @@
 package com.personal.assistant.voice
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import androidx.core.app.NotificationCompat
-import com.personal.assistant.LockscreenActivity
-import com.personal.assistant.MainActivity
-import kotlinx.coroutines.flow.MutableStateFlow
+import android.content.IntentFilter
+import android.hardware.camera2.CameraManager
+import android.os.BatteryManager
+import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.provider.Settings
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
-class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
+class CommandEngine(private val context: Context) {
 
-    private lateinit var repository: VoiceRepository
-    private lateinit var commandEngine: CommandEngine
-    private lateinit var audioManager: AudioManager
-    private var tts: TextToSpeech? = null
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var wakeLock: PowerManager.WakeLock? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var isListening = false
+    fun execute(rawText: String, speakerName: String?): String {
+        val text = rawText.lowercase(Locale.getDefault()).trim()
+        val name = if (!speakerName.isNullOrBlank()) speakerName else "ബാസി"
 
-    companion object {
-        const val CHANNEL_ID = "nova_assistant_channel"
-        const val NOTIFICATION_ID = 1001
-        const val ACTION_START = "com.personal.assistant.START"
-        const val ACTION_STOP = "com.personal.assistant.STOP"
-
-        val isRunningFlow = MutableStateFlow(false)
-        val statusFlow = MutableStateFlow("Waiting for 'Hey Bassi'")
-        val transcriptFlow = MutableStateFlow("")
-
-        var isRunning: Boolean
-            get() = isRunningFlow.value
-            set(value) { isRunningFlow.value = value }
-
-        var lastStatus: String
-            get() = statusFlow.value
-            set(value) { statusFlow.value = value }
-
-        var lastTranscript: String
-            get() = transcriptFlow.value
-            set(value) { transcriptFlow.value = value }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        repository = VoiceRepository(this)
-        commandEngine = CommandEngine(this)
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        tts = TextToSpeech(this, this)
-        createNotificationChannel()
-        acquireWakeLock()
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        startForeground(NOTIFICATION_ID, buildNotification("Waiting for wake word"))
-        isRunning = true
-        lastStatus = "Waiting for '${repository.wakeWord}'"
-        scheduleListen(500L)
-        return START_STICKY
-    }
-
-    private fun isAudioBusy(): Boolean {
-        val inCall = audioManager.mode != AudioManager.MODE_NORMAL
-        val playingAudio = audioManager.isMusicActive
-        return inCall || playingAudio
-    }
-
-    private fun matchesWakeWord(spoken: String): Boolean {
-        val text = spoken.lowercase(Locale.getDefault())
-        val customWake = repository.wakeWord.lowercase(Locale.getDefault()).trim()
-        if (customWake.isNotEmpty() && text.contains(customWake)) return true
-        // Accept common speech-to-text spellings of "Hey Bassi"
-        return text.contains("hey bassi") ||
-            text.contains("hey basi") ||
-            text.contains("hey basy") ||
-            text.contains("hey bossy") ||
-            text.contains("hi bassi") ||
-            text.contains("hi basi")
-    }
-
-    private fun extractCommand(spoken: String): String {
-        val text = spoken.lowercase(Locale.getDefault())
-        val triggers = listOf(
-            repository.wakeWord.lowercase(Locale.getDefault()).trim(),
-            "hey bassi", "hey basi", "hey basy", "hey bossy", "hi bassi", "hi basi"
-        ).filter { it.isNotEmpty() }
-        for (t in triggers) {
-            if (text.contains(t)) {
-                return text.substringAfter(t).trim()
+        return when {
+            text.contains("time") || text.contains("samayam") || text.contains("സമയം") -> {
+                val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+                "ഇപ്പോൾ സമയം $now ആണ്, $name."
             }
-        }
-        return ""
-    }
-
-    private fun scheduleListen(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (!isRunning || isListening) return@postDelayed
-            if (isAudioBusy()) {
-                lastStatus = "Paused (call / WhatsApp voice playing)"
-                scheduleListen(2500L)
-                return@postDelayed
+            text.contains("date") || text.contains("thiyathi") || text.contains("day") || text.contains("തീയതി") -> {
+                val today = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.getDefault()).format(Date())
+                "ഇന്ന് $today ആണ്."
             }
-            startSpeechSession()
-        }, delayMs)
-    }
-
-    private fun startSpeechSession() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            lastStatus = "Speech recognition unavailable"
-            return
-        }
-        try {
-            isListening = true
-            speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        lastStatus = "Waiting for '${repository.wakeWord}'..."
-                    }
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-                    override fun onPartialResults(partialResults: Bundle?) {}
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-
-                    override fun onError(error: Int) {
-                        isListening = false
-                        val retryMs = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 3000L else 1800L
-                        scheduleListen(retryMs)
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        isListening = false
-                        val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()?.trim().orEmpty()
-                        if (heard.isNotEmpty() && matchesWakeWord(heard)) {
-                            // Only activate when wake word is heard!
-                            lastTranscript = heard
-                            val cmd = extractCommand(heard)
-                            val reply = if (cmd.isNotEmpty()) {
-                                commandEngine.execute(cmd, "Bassi")
-                            } else {
-                                "Yes Bassi, parayu! Njan kelkkunnu."
-                            }
-                            lastStatus = reply
-                            speak(reply)
-                            showLockscreenOverlay(reply)
-                        }
-                        scheduleListen(1500L)
-                    }
+            text.contains("battery") || text.contains("charge") || text.contains("ബാറ്ററി") -> {
+                val pct = getBatteryLevel()
+                val note = if (pct < 25) " ചാർജ് കുറവാണ്, ചാർജർ കുത്തിക്കോളൂ." else " നല്ല ചാർജ് ഉണ്ട്."
+                "നിങ്ങളുടെ ഫോൺ ബാറ്ററി $pct ശതമാനമാണ്.$note"
+            }
+            text.contains("torch on") || text.contains("flashlight on") || text.contains("flash on") -> {
+                setTorch(true)
+                "ടോർച്ച് ഓൺ ആക്കി."
+            }
+            text.contains("torch off") || text.contains("flashlight off") || text.contains("flash off") -> {
+                setTorch(false)
+                "ടോർച്ച് ഓഫ് ആക്കി."
+            }
+            text.contains("camera") || text.contains("photo") || text.contains("selfie") || text.contains("ക്യാമറ") -> {
+                launchIntent(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+                "ക്യാമറ തുറക്കുന്നു."
+            }
+            text.contains("youtube") || text.contains("യൂട്യൂബ്") -> openApp("com.google.android.youtube", "യൂട്യൂബ്")
+            text.contains("whatsapp") || text.contains("വാട്സാപ്പ്") -> openApp("com.whatsapp", "വാട്സാപ്പ്")
+            text.contains("instagram") || text.contains("ഇൻസ്റ്റാഗ്രാം") -> openApp("com.instagram.android", "ഇൻസ്റ്റാഗ്രാം")
+            text.contains("maps") || text.contains("map") -> openApp("com.google.android.apps.maps", "ഗൂഗിൾ മാപ്സ്")
+            text.contains("wifi") || text.contains("wi-fi") -> {
+                launchIntent(Intent(Settings.ACTION_WIFI_SETTINGS))
+                "വൈഫൈ സെറ്റിംഗ്സ് തുറക്കുന്നു."
+            }
+            text.contains("bluetooth") -> {
+                launchIntent(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                "ബ്ലൂടൂത്ത് സെറ്റിംഗ്സ് തുറക്കുന്നു."
+            }
+            text.contains("settings") -> {
+                launchIntent(Intent(Settings.ACTION_SETTINGS))
+                "സെറ്റിംഗ്സ് തുറക്കുന്നു."
+            }
+            text.contains("alarm") || text.contains("അലാറം") -> {
+                launchIntent(Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                 })
+                "അലാറം സെറ്റ് ചെയ്യാൻ തുറന്നു."
             }
-            val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            text.contains("timer") -> {
+                launchIntent(Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                    putExtra(AlarmClock.EXTRA_LENGTH, 60)
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                })
+                "ടൈമർ തുറന്നു, സമയം സെറ്റ് ചെയ്തോളൂ."
             }
-            speechRecognizer?.startListening(recIntent)
-        } catch (e: Exception) {
-            isListening = false
-            lastStatus = "Mic error: ${e.message}"
-            scheduleListen(3000L)
+            text.contains("hello") || text.contains("hi") || text.contains("hey") || text.contains("namaskaram") || text.contains("ഹലോ") ->
+                "ഹലോ $name! ഞാൻ ഇവിടെയുണ്ട്, എന്താണ് സഹായം വേണ്ടത്?"
+            text.contains("sugamano") || text.contains("how are you") || text.contains("vishesham") || text.contains("സുഖമാണോ") ->
+                "എനിക്ക് വളരെ സുഖമാണ് $name! നിങ്ങൾക്ക് എങ്ങനെയുണ്ട്?"
+            text.contains("good morning") || text.contains("suprabhatham") ->
+                "സുപ്രഭാതം $name! ഇന്നത്തെ ദിവസം മികച്ചതാകട്ടെ."
+            text.contains("good night") || text.contains("shubarathri") ->
+                "ശുഭരാത്രി $name! നന്നായി ഉറങ്ങിക്കോളൂ, നാളെ കാണാം."
+            text.contains("who are you") || text.contains("your name") || text.contains("nee aara") ->
+                "ഞാൻ നോവയാണ് — നിങ്ങളുടെ പേഴ്സണൽ ഓഫ്‌ലൈൻ വോയിസ് അസിസ്റ്റന്റ്."
+            text.contains("help") || text.contains("what can you do") || text.contains("enthokke") ->
+                "എനിക്ക് യൂട്യൂബ്, വാട്സാപ്പ്, ക്യാമറ എന്നിവ തുറക്കാനും, ടോർച്ച് ഓൺ-ഓഫ് ആക്കാനും, ബാറ്ററി, സമയം എന്നിവ പറയാനും, നിങ്ങളോട് സംസാരിക്കാനും കഴിയും."
+            text.contains("joke") || text.contains("thamasha") || text.contains("തമാശ") ->
+                "ഒരു ഫോൺ ചാർജർ മറ്റൊരു ചാർജറിനോട് ചോദിച്ചു: പവർ ഇല്ലാത്തപ്പോൾ എന്തുചെയ്യും? മറ്റേത് പറഞ്ഞു: ഞാൻ ചിൽ ആയി പ്ലഗ് ഇൻ ചെയ്യും!"
+            text.contains("thank") || text.contains("thanks") || text.contains("nanni") || text.contains("നന്ദി") ->
+                "സന്തോഷം $name! എപ്പോൾ വേണമെങ്കിലും വിളിച്ചോളൂ."
+            text.contains("sad") || text.contains("bored") || text.contains("stress") ->
+                "ടെൻഷൻ വേണ്ട $name, കുറച്ച് വെള്ളം കുടിച്ച് റിലാക്സ് ചെയ്യൂ. പാട്ട് കേൾക്കാൻ യൂട്യൂബ് തുറക്കണോ?"
+            text.contains("bye") || text.contains("see you") ->
+                "ശരി $name, പിന്നെ കാണാം!"
+            else ->
+                "നിങ്ങൾ പറഞ്ഞത് '$rawText' എന്നാണ്. യൂട്യൂബ് തുറക്കാൻ, ടോർച്ച് ഓൺ ആക്കാൻ, ബാറ്ററി അറിയാൻ അല്ലെങ്കിൽ തമാശ പറയാൻ ചോദിച്ചു നോക്കൂ."
         }
     }
 
-    private fun showLockscreenOverlay(message: String) {
-        val overlayIntent = Intent(this, LockscreenActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("status_text", message)
+    private fun openApp(packageName: String, label: String): String {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+        return if (intent != null) {
+            launchIntent(intent)
+            "$label തുറക്കുന്നു."
+        } else {
+            "$label ഈ ഫോണിൽ ഇൻസ്റ്റാൾ ചെയ്തിട്ടില്ല."
         }
+    }
+
+    private fun launchIntent(intent: Intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
-            startActivity(overlayIntent)
+            context.startActivity(intent)
         } catch (_: Exception) {
         }
     }
 
-    private fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova_bg_reply")
-    }
-
-    private fun acquireWakeLock() {
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NovaAssistant::MicWakeLock").apply {
-            acquire(10 * 60 * 1000L)
+    private fun setTorch(enabled: Boolean) {
+        try {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull() ?: return
+            cm.setTorchMode(cameraId, enabled)
+        } catch (_: Exception) {
         }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Nova Voice Assistant",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
+    private fun getBatteryLevel(): Int {
+        val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        return if (level >= 0 && scale > 0) (level * 100 / scale) else 0
     }
-
-    private fun buildNotification(text: String): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Nova Assistant")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(openIntent)
-            .setOngoing(true)
-            .build()
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("ml", "IN")
-        }
-    }
-
-    override fun onDestroy() {
-        isRunning = false
-        isListening = false
-        lastStatus = "Stopped"
-        mainHandler.removeCallbacksAndMessages(null)
-        speechRecognizer?.destroy()
-        tts?.shutdown()
-        wakeLock?.let { if (it.isHeld) it.release() }
-        super.onDestroy()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
 }
